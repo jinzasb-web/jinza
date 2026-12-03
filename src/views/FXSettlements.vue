@@ -29,6 +29,9 @@
       <el-table-column prop="customer_tax_rate" column-key="customer_tax_rate" :label="t('fx.customerTaxRate')" :width="colW('customer_tax_rate', 130)" align="right">
         <template #default="{ row }">{{ Number(row.customer_tax_rate||0).toFixed(2) }}%</template>
       </el-table-column>
+      <el-table-column prop="total_deducted" column-key="total_deducted" :label="t('fx.selectedDeducted')" :width="colW('total_deducted', 140)" align="right">
+        <template #default="{ row }"><span class="deducted">{{ money(row.total_deducted || 0) }}</span></template>
+      </el-table-column>
       <el-table-column prop="total_settled" column-key="total_settled" :label="t('fx.selectedSettled')" :width="colW('total_settled', 140)" align="right">
         <template #default="{ row }">{{ money0(row.total_settled) }}</template>
       </el-table-column>
@@ -112,6 +115,9 @@
           <el-table-column prop="account_number" column-key="account_number" :label="t('accounts.fields.bankAccount')" :width="memDetail.colW('account_number', 160)" />
           <el-table-column prop="amount_base" column-key="amount_base" :label="t('fx.baseAmount')" :width="memDetail.colW('amount_base', 120)" align="right">
             <template #default="{ row }">{{ money(row.amount_base) }}</template>
+          </el-table-column>
+          <el-table-column prop="amount_deducted" column-key="amount_deducted" :label="t('fx.deductedAmount')" :width="memDetail.colW('amount_deducted', 120)" align="right">
+            <template #default="{ row }"><span class="deducted">{{ money(row.amount_deducted || 0) }}</span></template>
           </el-table-column>
           <el-table-column prop="amount_settled_calc" column-key="amount_settled_calc" :label="t('fx.settledAmount')" :width="memDetail.colW('amount_settled_calc', 140)" align="right">
             <template #default="{ row }">{{ money0(row.amount_settled_calc) }}</template>

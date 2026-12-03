@@ -25,6 +25,7 @@
         </div>
         <div class="totals">
           <span>{{ t('fx.selectedBase') }}: {{ money(selectedBaseTotal) }}</span>
+          <span class="deducted">{{ t('fx.selectedDeducted') }}: {{ money(selectedDeductedTotal) }}</span>
           <span>{{ t('fx.selectedSettled') }}: {{ money(selectedSettledTotal) }}</span>
         </div>
   <el-table ref="settleTableRef" :data="matchedRows" size="small" border @selection-change="onSelMatchedChange" @header-dragend="onColResizeSettle">
@@ -46,6 +47,9 @@
           </el-table-column>
           <el-table-column prop="credit_amount" column-key="credit_amount" :label="t('transactions.creditAmount')" :width="colWSettle('credit_amount',120)" align="right">
             <template #default="{ row }">{{ money(row.credit_amount) }}</template>
+          </el-table-column>
+          <el-table-column :label="t('fx.deductedAmount')" :width="colWSettle('deducted_amount',120)" align="right">
+            <template #default="{ row }"><span class="deducted">{{ money(deductedOf(row)) }}</span></template>
           </el-table-column>
           <el-table-column prop="debit_amount" column-key="debit_amount" :label="t('transactions.debitAmount')" :width="colWSettle('debit_amount',120)" align="right">
             <template #default="{ row }">{{ money(row.debit_amount) }}</template>
@@ -186,16 +190,31 @@ const creatingPayment = ref(false)
 const overBudget = computed(() => paymentTotal.value > Number(cnyBalance.value || 0))
 const canCreatePayment = computed(() => !!(payDate.value && payCustomerId.value && accounts.value.some(a => Number(a._amount) > 0) && !overBudget.value))
 
-// 单笔「可结汇金额」= 贷方金额 × 税率系数 − 借方金额
-// 即税额只作用于贷方；借方是已经付出的部分，不参与计税。
-// 例：贷方 10000、借方 5000、客户税率 3% → 10000 × 0.97 − 5000 = 4700
-function settleBaseOf(row){
+// 三个量必须区分（与后端口径完全一致）：
+//   核销基数 = 贷方 − 借方             → 从客户 MYR 余额中【全额】扣减
+//   税率扣除 = 贷方 × (1 − 税率系数)   → 核销掉，不进入客户余额、也不折算
+//   可结汇   = 核销基数 − 税率扣除     → 乘汇率折算为 CNY，计入客户 CNY 余额
+// 例：贷方 10000、借方 0、税率 2% → 核销 10000、扣除 200、可结汇 9800；
+//     客户余额扣掉 10000 后归零，那 200 不会再残留在余额里累积（历史 bug）。
+function grossBaseOf(row){
   const credit = Number(row?.credit_amount || 0)
   const debit = Number(row?.debit_amount || 0)
-  const f = percentToFactor(customerTaxRate.value)
-  return Math.round((credit * f - debit) * 100) / 100
+  return Math.round((credit - debit) * 100) / 100
 }
-const selectedBaseTotal = computed(() => Math.round(selMatched.value.reduce((s, r) => s + settleBaseOf(r), 0) * 100) / 100)
+function deductedOf(row){
+  const credit = Number(row?.credit_amount || 0)
+  const f = percentToFactor(customerTaxRate.value)
+  return Math.round(credit * (1 - f) * 100) / 100
+}
+function settleBaseOf(row){
+  return Math.round((grossBaseOf(row) - deductedOf(row)) * 100) / 100
+}
+// 已选合计（核销基数合计，用于余额校验）
+const selectedBaseTotal = computed(() => Math.round(selMatched.value.reduce((s, r) => s + grossBaseOf(r), 0) * 100) / 100)
+// 税率扣除合计（核销掉的部分）
+const selectedDeductedTotal = computed(() => Math.round(selMatched.value.reduce((s, r) => s + deductedOf(r), 0) * 100) / 100)
+// 可结汇合计（用于折算）
+const selectedSettleableTotal = computed(() => Math.round(selMatched.value.reduce((s, r) => s + settleBaseOf(r), 0) * 100) / 100)
 // 百分比(0-100) -> 系数(0-1)，兼容传入即为系数(<=1)的情况
 function percentToFactor(p){
   const n = Number(p || 0)
@@ -203,12 +222,10 @@ function percentToFactor(p){
   const f = 1 - n / 100
   return Math.max(0, Math.min(1, Math.round(f * 1000) / 1000))
 }
-// 折算总计 = 可结汇金额 × 汇率，四舍五入到元
-// 注意：税率已经在 settleBaseOf 中作用于贷方，这里不能再乘一次系数（否则会重复计税）
+// 折算总计 = 可结汇合计 × 汇率，四舍五入到元
 const selectedSettledTotal = computed(() => {
-  const base = selectedBaseTotal.value
   const r = Number(rate.value || 0)
-  return Math.round(base * r)
+  return Math.round(selectedSettleableTotal.value * r)
 })
 const paymentTotal = computed(() => accounts.value.reduce((s, a) => s + (Number(a._amount || 0) > 0 ? Number(a._amount || 0) : 0), 0))
 const remainingPayable = computed(() => {
@@ -293,25 +310,28 @@ async function createSettlement(){
   customerTaxRate.value = normalizePercent(latest?.tax_rate)
   if (!selMatched.value.length) { creatingSettlement.value = false; return }
   const baseSum = selectedBaseTotal.value
-  // 校验余额：按所选明细全额
-  // 允许「可结汇金额为 0」的核销（结汇金额必然为 0，无需汇率）；负数（借方已超过可结汇额）仍拒绝
-  if (baseSum < 0) { ElMessage.error(t('fx.errNothingToSettle')); creatingSettlement.value = false; return }
+  // 校验余额：核销基数（贷方−借方全额）不能超过客户 MYR 余额
+  const settleableSum = selectedSettleableTotal.value
+  if (settleableSum < 0) { ElMessage.error(t('fx.errNothingToSettle')); creatingSettlement.value = false; return }
   if (baseSum > myrBalance.value) { ElMessage.error(t('fx.errExceedBalance')); creatingSettlement.value = false; return }
 
   const r = Number(rate.value || 0)
-  // 可结汇金额为 0 的核销不需要汇率
-  if (baseSum !== 0 && (!r || r <= 0)) { ElMessage.error(t('fx.errRateRequired')); creatingSettlement.value = false; return }
+  // 可结汇金额为 0 的纯核销不需要汇率
+  if (settleableSum !== 0 && (!r || r <= 0)) { ElMessage.error(t('fx.errRateRequired')); creatingSettlement.value = false; return }
 
-  // 全额：可结汇金额 = 贷方 × 税率系数 − 借方，再乘汇率折算，四舍五入到元
+  // 提交三个量：核销基数、税率扣除、折算金额
   // 后端会以 transactions 表为准重新计算并落库，这里的值用于展示与校验
   const items = selMatched.value.map(row => {
-    const base = settleBaseOf(row)
+    const gross = grossBaseOf(row)
+    const deducted = deductedOf(row)
+    const settleable = Math.round((gross - deducted) * 100) / 100
     return {
       transaction_id: row.id,
       account_number: row.account_number,
       trn_date: row.trn_date || row.transaction_date,
-      amount_base: base,
-      amount_settled: Math.round(base * r)
+      amount_base: gross,
+      amount_deducted: deducted,
+      amount_settled: Math.round(settleable * r)
     }
   })
   const found = allCustomers.value.find(c => c.id === customerId.value)

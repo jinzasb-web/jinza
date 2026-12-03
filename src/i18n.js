@@ -857,6 +857,8 @@ const messages = {
       createPayment: '生成付款单',
       amount: '金额',
   selectedBase: '已选合计(马币)',
+  selectedDeducted: '扣除合计',
+  deductedAmount: '税率扣除',
       selectedSettled: '已选折算合计',
       paymentTotal: '付款金额合计',
   remainingPayable: '还可付金额',

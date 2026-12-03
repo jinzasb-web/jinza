@@ -22,6 +22,7 @@ export async function ensureDDL() {
       rate numeric(18,6) not null,
   customer_tax_rate numeric(6,3) default 0,
       total_base numeric(18,2) default 0,
+      total_deducted numeric(18,2),
       total_settled numeric(18,2) default 0,
       created_by int,
       created_at timestamptz default now()
@@ -33,6 +34,7 @@ export async function ensureDDL() {
       account_number varchar(64),
       trn_date date,
       amount_base numeric(18,2) default 0,
+      amount_deducted numeric(18,2),
       amount_settled numeric(18,2) default 0
     );
     create table if not exists fx_payments(
@@ -101,6 +103,10 @@ export async function ensureDDL() {
   `)
   // 向后兼容：老表补充 bill_no 列
   await query(`alter table fx_settlements add column if not exists bill_no varchar(40)`)
+  // 税率扣除金额（核销掉、不计入客户余额、不折算为 CNY）
+  // 故意不给 DEFAULT：历史行保持 NULL，可与「新的纯核销单(值为0)」区分，避免展示时误用旧口径重算
+  try { await query(`alter table fx_settlements add column if not exists total_deducted numeric(18,2)`) } catch {}
+  try { await query(`alter table fx_settlement_items add column if not exists amount_deducted numeric(18,2)`) } catch {}
   await query(`alter table fx_payments add column if not exists bill_no varchar(40)`)
   await query(`alter table fx_payments add column if not exists status varchar(20) default 'pending'`)
   await query(`alter table fx_payments add column if not exists approved_by int`)
@@ -696,25 +702,35 @@ fxRouter.post('/settlements', auth.authMiddleware(true), auth.requireAnyPerm('fx
   if (missingTx.length) return res.status(400).json({ error: 'transaction not found', detail: { ids: missingTx } })
   const round2 = n => Math.round(n * 100) / 100
   const rateNum = Number(rate || 0)
+  // 三个量必须分开，否则税率扣除部分会永久留在客户余额里不断累积：
+  //   base      核销基数 = 贷方 − 借方        → 从客户 MYR 余额中【全额】扣减
+  //   deducted  税率扣除 = 贷方 × (1−税率系数) → 被核销掉，不进入客户余额、也不折算
+  //   settled   折算金额 = (base − deducted) × 汇率 → 计入客户 CNY 余额
+  // 例：贷方 10000、借方 0、税率 2% → base 10000、deducted 200、可结汇 9800；
+  //     客户 MYR 余额扣掉 10000 后归零，那 200 不再残留累积。
   const computedItems = items.map(it => {
     const tx = txMap.get(Number(it.transaction_id))
     const credit = Number(tx.credit_amount || 0)
     const debit = Number(tx.debit_amount || 0)
-    const base = round2(credit * taxFactor - debit)
-    const settled = Math.round(base * rateNum)
-    return { it, base, settled }
+    const base = round2(credit - debit)
+    const deducted = round2(credit * (1 - taxFactor))
+    const settleable = round2(base - deducted)
+    const settled = Math.round(settleable * rateNum)
+    return { it, base, deducted, settleable, settled }
   })
   const total_base = round2(computedItems.reduce((s, c) => s + c.base, 0))
+  const total_deducted = round2(computedItems.reduce((s, c) => s + c.deducted, 0))
+  const total_settleable = round2(computedItems.reduce((s, c) => s + c.settleable, 0))
   const total_settled = computedItems.reduce((s, c) => s + c.settled, 0)
-  // 负数：借方已超过「贷方×税率系数」，结汇金额为负没有业务含义，拒绝
-  if (total_base < 0) return res.status(400).json({ error: 'negative settlement base', detail: { total_base } })
-  // 可结汇金额不为 0 时必须提供有效汇率；为 0 时属核销，无需汇率
-  if (total_base !== 0 && !(rateNum > 0)) return res.status(400).json({ error: 'rate required', detail: { total_base } })
+  // 可结汇金额为负：借方已超过「贷方×税率系数」，没有业务含义，拒绝
+  if (total_settleable < 0) return res.status(400).json({ error: 'negative settlement base', detail: { total_settleable } })
+  // 可结汇金额不为 0 时必须提供有效汇率；为 0 时属纯核销，无需汇率
+  if (total_settleable !== 0 && !(rateNum > 0)) return res.status(400).json({ error: 'rate required', detail: { total_settleable } })
   const ins = await query(
-    `insert into fx_settlements(bill_no, customer_id, customer_name, settle_date, rate, customer_tax_rate, total_base, total_settled, created_by)
-     values($1,$2,$3,$4,$5,$6,$7,$8,$9) returning id`,
+    `insert into fx_settlements(bill_no, customer_id, customer_name, settle_date, rate, customer_tax_rate, total_base, total_deducted, total_settled, created_by)
+     values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) returning id`,
     // 头部 customer_tax_rate 存储百分比 p，便于展示和导出
-    [bill_no, Number(customer_id), customer_name || null, settle_date, Number(rate), taxPercent, total_base, total_settled, created_by]
+    [bill_no, Number(customer_id), customer_name || null, settle_date, Number(rate), taxPercent, total_base, total_deducted, total_settled, created_by]
   )
   const sid = ins.rows[0].id
   // 批量写入明细
@@ -724,10 +740,10 @@ fxRouter.post('/settlements', auth.authMiddleware(true), auth.requireAnyPerm('fx
     let idx = 1
     for (const c of computedItems) {
       const it = c.it
-      values.push(`($${idx++},$${idx++},$${idx++},$${idx++},$${idx++},$${idx++})`)
-      params.push(sid, Number(it.transaction_id), it.account_number || null, it.trn_date || null, c.base, c.settled)
+      values.push(`($${idx++},$${idx++},$${idx++},$${idx++},$${idx++},$${idx++},$${idx++})`)
+      params.push(sid, Number(it.transaction_id), it.account_number || null, it.trn_date || null, c.base, c.deducted, c.settled)
     }
-    await query(`insert into fx_settlement_items(settlement_id, transaction_id, account_number, trn_date, amount_base, amount_settled) values ${values.join(',')}`, params)
+    await query(`insert into fx_settlement_items(settlement_id, transaction_id, account_number, trn_date, amount_base, amount_deducted, amount_settled) values ${values.join(',')}`, params)
   }
   try { await auth.logActivity(req.user?.id, 'fx.settlement.create', { target: sid, customer_id, count: items.length }, req) } catch {}
   res.json({ id: sid })
@@ -860,7 +876,10 @@ fxRouter.get('/settlements/:id', auth.authMiddleware(true), auth.readOpenOr('fx:
        i.account_number,
        i.trn_date,
   i.amount_base,
-  case when coalesce(i.amount_settled,0) = 0 then round(
+  i.amount_deducted,
+  -- 历史行（无 amount_deducted）且未存折算金额时才按旧口径回算；
+  -- 新行一律用存库值：新行即使可结汇为 0（纯核销）也不能回算，否则会把已核销金额误算成折算额
+  case when coalesce(i.amount_settled,0) = 0 and i.amount_deducted is null then round(
     i.amount_base * s.rate * (case when coalesce(s.customer_tax_rate,0) <= 1 then coalesce(s.customer_tax_rate,0) else (1 - coalesce(s.customer_tax_rate,0)/100) end)
   , 0) else i.amount_settled end as amount_settled_calc,
        t.cheque_ref_no as ref_no,
@@ -1023,7 +1042,10 @@ fxRouter.get('/settlements/:id/pdf', auth.authMiddleware(true), auth.readOpenOr(
        i.account_number,
        i.trn_date,
   i.amount_base,
-  case when coalesce(i.amount_settled,0) = 0 then round(
+  i.amount_deducted,
+  -- 历史行（无 amount_deducted）且未存折算金额时才按旧口径回算；
+  -- 新行一律用存库值：新行即使可结汇为 0（纯核销）也不能回算，否则会把已核销金额误算成折算额
+  case when coalesce(i.amount_settled,0) = 0 and i.amount_deducted is null then round(
     i.amount_base * s.rate * (case when coalesce(s.customer_tax_rate,0) <= 1 then coalesce(s.customer_tax_rate,0) else (1 - coalesce(s.customer_tax_rate,0)/100) end)
   , 0) else i.amount_settled end as amount_settled_calc,
        t.cheque_ref_no as ref_no,
