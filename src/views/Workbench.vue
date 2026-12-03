@@ -192,6 +192,10 @@
         <div class="kpi-title">{{ t('workbench.charts.expensesTotal') }}</div>
         <div class="kpi-value">{{ money(summary.expenses.total) }}</div>
       </div>
+      <div v-if="has('dashboard:total:tax')" class="kpi-card theme-danger" role="button" tabindex="0" @click="openDetail('settle')" @keydown.enter.prevent="openDetail('settle')" @keydown.space.prevent="openDetail('settle')">
+        <div class="kpi-title">{{ t('workbench.charts.taxTotal') }}</div>
+        <div class="kpi-value">{{ money(summary.tax.total) }}</div>
+      </div>
     </div>
 
     <!-- 可拖拽的“付款待审”浮动按钮（持久化位置） -->
@@ -690,7 +694,8 @@ const { colW: colWTransfer, onColResize: onColResizeTransfer } = useTableMemory(
 // —— 计算图形：聚合汇总 ——
 const summary = ref({
   transactions: { debit: 0, credit: 0 },
-  settlements: { base: 0, settled: 0 },
+  settlements: { base: 0, settled: 0, deducted: 0 },
+  tax: { total: 0 },
   buyfx: { total: 0 },
   payments: { total: 0 },
   expenses: { total: 0 },
@@ -717,7 +722,8 @@ async function loadSummary(){
     const r = await httpRequest(`/workbench/summary?${params.toString()}`)
     summary.value = {
       transactions: { debit: Number(r?.transactions?.debit||0), credit: Number(r?.transactions?.credit||0) },
-      settlements: { base: Number(r?.settlements?.base||0), settled: Number(r?.settlements?.settled||0) },
+      settlements: { base: Number(r?.settlements?.base||0), settled: Number(r?.settlements?.settled||0), deducted: Number(r?.settlements?.deducted||0) },
+      tax: { total: Number(r?.tax?.total || r?.settlements?.deducted || 0) },
       buyfx: { total: Number(r?.buyfx?.total||0) },
       payments: { total: Number(r?.payments?.total||0) },
       expenses: { total: Number(r?.expenses?.total||0) },

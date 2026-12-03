@@ -112,7 +112,8 @@ router.get('/workbench/summary', auth.authMiddleware(true), auth.requirePerm('vi
     // 2) 结汇合计（基/结）
     const sPer = periodCond('s.settle_date')
     const sSumRows = await runSafe(`
-      select sum(s.total_base) as base, sum(s.total_settled) as settled
+      select sum(s.total_base) as base, sum(s.total_settled) as settled,
+             sum(coalesce(s.total_deducted,0)) as deducted
         from fx_settlements s
         ${sPer.sql}
     `, sPer.params)
@@ -151,7 +152,9 @@ router.get('/workbench/summary', auth.authMiddleware(true), auth.requirePerm('vi
     res.json({
       transactions: { debit: Number(tSumRows?.[0]?.debit || 0), credit: Number(tSumRows?.[0]?.credit || 0) },
       // settlements.base（MYR）用于前端 KPI 展示，保持 settled 字段用于明细/对照
-      settlements: { base: Number(sSumRows?.[0]?.base || 0), settled: Number(sSumRows?.[0]?.settled || 0) },
+      settlements: { base: Number(sSumRows?.[0]?.base || 0), settled: Number(sSumRows?.[0]?.settled || 0), deducted: Number(sSumRows?.[0]?.deducted || 0) },
+      // 税率合计（结汇时按客户税率扣除、已核销掉的金额）
+      tax: { total: Number(sSumRows?.[0]?.deducted || 0) },
       // buyfx.total 采用卖出金额（与弹窗口径一致）
       buyfx: { total: Number(bSumRows?.[0]?.total || 0) },
       payments: { total: Number(pSumRows?.[0]?.total || 0) },

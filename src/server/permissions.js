@@ -26,6 +26,7 @@ export const PERMISSION_TREE = [
     { code: 'dashboard:total:transactions_debit', name: '交易合计（借）' },
     { code: 'dashboard:total:transactions_credit', name: '交易合计（贷）' },
     { code: 'dashboard:total:settlements', name: '结汇合计' },
+    { code: 'dashboard:total:tax', name: '税率合计（扣除）' },
     { code: 'dashboard:total:buyfx', name: '购汇合计' },
     { code: 'dashboard:total:payments', name: '付款合计' },
     { code: 'dashboard:total:expenses', name: '费用合计' },

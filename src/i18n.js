@@ -321,6 +321,7 @@ const messages = {
         transactionsDebit: '交易合计(借)',
         transactionsCredit: '交易合计(贷)',
         settlementsTotal: '结汇合计',
+        taxTotal: '税率合计',
         buyfxTotal: '购汇合计',
         paymentsTotal: '付款合计',
         expensesTotal: '费用合计',
